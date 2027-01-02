@@ -26,7 +26,7 @@ export async function listCommand(options: {
 }): Promise<void> {
   try {
     const asOfDate = options.on ? validateDateString(options.on) : resolveDateOrToday();
-    const dueDate = options.due && !options.where
+    const dueDate = options.due
       ? await resolveDueDateExpression(options.due, options.path)
       : undefined;
     const requestedTag = typeof options.tag === "string" ? options.tag.trim().toLowerCase() : "";
@@ -39,48 +39,48 @@ export async function listCommand(options: {
       if (options.where) {
         // Raw user-supplied expression — NOT translated
         conditions.push(options.where);
-      } else {
-        const statusField = resolveField(mapping, "status");
-        const priorityField = resolveField(mapping, "priority");
-        const tagsField = resolveField(mapping, "tags");
-        const dueField = resolveField(mapping, "due");
+      }
 
-        const completedStatuses = mapping.completedStatuses;
+      const statusField = resolveField(mapping, "status");
+      const priorityField = resolveField(mapping, "priority");
+      const tagsField = resolveField(mapping, "tags");
+      const dueField = resolveField(mapping, "due");
 
-        if (options.status && !options.on) {
-          if (!isCompletedStatus(mapping, options.status)) {
-            conditions.push({ [statusField]: { eq: options.status } });
-          }
-        } else if (!options.overdue) {
-          // Default: non-completed tasks. Recurring tasks are handled in post-filtering.
-          for (const status of completedStatuses) {
-            conditions.push({ [statusField]: { neq: status } });
-          }
+      const completedStatuses = mapping.completedStatuses;
+
+      if (options.status && !options.on) {
+        if (!isCompletedStatus(mapping, options.status)) {
+          conditions.push({ [statusField]: { eq: options.status } });
         }
-
-        if (options.priority) {
-          conditions.push({ [priorityField]: { eq: options.priority } });
+      } else if (!options.overdue && !options.where) {
+        // Default: non-completed tasks. Recurring tasks are handled in post-filtering.
+        for (const status of completedStatuses) {
+          conditions.push({ [statusField]: { neq: status } });
         }
+      }
 
-        if (options.tag) {
-          conditions.push({ [tagsField]: { contains: options.tag } });
+      if (options.priority) {
+        conditions.push({ [priorityField]: { eq: options.priority } });
+      }
+
+      if (options.tag) {
+        conditions.push({ [tagsField]: { contains: options.tag } });
+      }
+
+      if (!options.where && !options.status && !options.overdue && !wantsArchivedTag) {
+        for (const tag of archiveTags) {
+          conditions.push({ not: { [tagsField]: { contains: tag } } });
         }
+      }
 
-        if (!options.status && !options.overdue && !wantsArchivedTag) {
-          for (const tag of archiveTags) {
-            conditions.push({ not: { [tagsField]: { contains: tag } } });
-          }
-        }
+      if (dueDate) {
+        conditions.push({ [dueField]: { eq: dueDate } });
+      }
 
-        if (dueDate) {
-          conditions.push({ [dueField]: { eq: dueDate } });
-        }
-
-        if (options.overdue) {
-          conditions.push({ [dueField]: { exists: true } });
-          for (const status of completedStatuses) {
-            conditions.push({ [statusField]: { neq: status } });
-          }
+      if (options.overdue) {
+        conditions.push({ [dueField]: { exists: true } });
+        for (const status of completedStatuses) {
+          conditions.push({ [statusField]: { neq: status } });
         }
       }
 
