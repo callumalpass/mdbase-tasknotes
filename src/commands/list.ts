@@ -26,81 +26,81 @@ export async function listCommand(options: {
 }): Promise<void> {
   try {
     const asOfDate = options.on ? validateDateString(options.on) : resolveDateOrToday();
-    const dueDate = options.due && !options.where
+    const dueDate = options.due
       ? await resolveDueDateExpression(options.due, options.path)
       : undefined;
     const requestedTag = typeof options.tag === "string" ? options.tag.trim().toLowerCase() : "";
     const archiveTags = [...new Set(["archive", "archived", await loadArchiveTag(options.path)])];
     const wantsArchivedTag = archiveTags.some((tag) => tag.toLowerCase() === requestedTag);
     await withCollection(async (collection, mapping) => {
-      // Build where expression from flags
-      const conditions: Array<string | Record<string, unknown>> = [];
+      const conditions: Record<string, unknown>[] = [];
+      const statusField = resolveField(mapping, "status");
+      const priorityField = resolveField(mapping, "priority");
+      const tagsField = resolveField(mapping, "tags");
+      const dueField = resolveField(mapping, "due");
+      const completedStatuses = mapping.completedStatuses;
 
-      if (options.where) {
-        // Raw user-supplied expression — NOT translated
-        conditions.push(options.where);
-      } else {
-        const statusField = resolveField(mapping, "status");
-        const priorityField = resolveField(mapping, "priority");
-        const tagsField = resolveField(mapping, "tags");
-        const dueField = resolveField(mapping, "due");
-
-        const completedStatuses = mapping.completedStatuses;
-
-        if (options.status && !options.on) {
-          if (!isCompletedStatus(mapping, options.status)) {
-            conditions.push({ [statusField]: { eq: options.status } });
-          }
-        } else if (!options.overdue) {
-          // Default: non-completed tasks. Recurring tasks are handled in post-filtering.
-          for (const status of completedStatuses) {
-            conditions.push({ [statusField]: { neq: status } });
-          }
+      if (options.status && !options.on) {
+        if (!isCompletedStatus(mapping, options.status)) {
+          conditions.push({ [statusField]: { eq: options.status } });
         }
-
-        if (options.priority) {
-          conditions.push({ [priorityField]: { eq: options.priority } });
-        }
-
-        if (options.tag) {
-          conditions.push({ [tagsField]: { contains: options.tag } });
-        }
-
-        if (!options.status && !options.overdue && !wantsArchivedTag) {
-          for (const tag of archiveTags) {
-            conditions.push({ not: { [tagsField]: { contains: tag } } });
-          }
-        }
-
-        if (dueDate) {
-          conditions.push({ [dueField]: { eq: dueDate } });
-        }
-
-        if (options.overdue) {
-          conditions.push({ [dueField]: { exists: true } });
-          for (const status of completedStatuses) {
-            conditions.push({ [statusField]: { neq: status } });
-          }
+      } else if (!options.where && !options.overdue) {
+        // Default: non-completed tasks. Recurring tasks are handled in post-filtering.
+        for (const status of completedStatuses) {
+          conditions.push({ [statusField]: { neq: status } });
         }
       }
 
-      const where = conditions.length === 0
+      if (options.priority) {
+        conditions.push({ [priorityField]: { eq: options.priority } });
+      }
+
+      if (options.tag) {
+        conditions.push({ [tagsField]: { contains: options.tag } });
+      }
+
+      if (!options.where && !options.status && !options.overdue && !wantsArchivedTag) {
+        for (const tag of archiveTags) {
+          conditions.push({ not: { [tagsField]: { contains: tag } } });
+        }
+      }
+
+      if (dueDate) {
+        conditions.push({ [dueField]: { eq: dueDate } });
+      }
+
+      if (options.overdue) {
+        conditions.push({ [dueField]: { exists: true } });
+        for (const status of completedStatuses) {
+          conditions.push({ [statusField]: { neq: status } });
+        }
+      }
+
+      const flagWhere = conditions.length === 0
         ? undefined
         : conditions.length === 1
           ? conditions[0]
           : { and: conditions };
       const limit = options.limit ? parseInt(options.limit, 10) : 50;
 
+      const types = ["task"];
+      // The engine gives top-level expressions more context (for example file.size)
+      // than strings inside a structured AND. Intersect the matches before applying the limit.
+      const flagPaths = options.where && flagWhere
+        ? new Set((await collection.query({ types, where: flagWhere })).results?.map((task) => task.path))
+        : undefined;
       const result = await collection.query({
-        types: ["task"],
-        where,
-        order_by: [{ field: resolveField(mapping, "due"), direction: "asc" }],
-        limit,
+        types,
+        where: options.where || flagWhere,
+        order_by: [{ field: dueField, direction: "asc" }],
+        limit: flagPaths ? undefined : limit,
       });
 
       const rawTasks = (result.results || []) as TaskResult[];
+      const matches = flagPaths ? rawTasks.filter((task) => flagPaths.has(task.path)) : rawTasks;
+      const hasMore = flagPaths ? matches.length > limit : result.meta?.has_more;
       const today = asOfDate;
-      const tasks = rawTasks.filter((task) => {
+      const tasks = (flagPaths ? matches.slice(0, limit) : matches).filter((task) => {
         const fm = normalizeFrontmatter(task.frontmatter as Record<string, unknown>, mapping);
         if (options.overdue) {
           if (isCompletedStatus(mapping, typeof fm.status === "string" ? fm.status : undefined)) return false;
@@ -171,7 +171,7 @@ export async function listCommand(options: {
         }
       }
 
-      if (result.meta?.has_more) {
+      if (hasMore) {
         console.log(chalk.dim(`\n  ... and more (use --limit to show more)`));
       }
     }, options.path);
